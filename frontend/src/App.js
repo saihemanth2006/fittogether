@@ -15,39 +15,193 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '.
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './components/ui/tabs';
 import { Progress } from './components/ui/progress';
 import { Alert, AlertDescription } from './components/ui/alert';
-import './App.css';
+import './App.css';+0
+
+import { auth, db } from './firebase';
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { collection, addDoc, getDocs, query, where, doc, updateDoc, arrayUnion } from 'firebase/firestore';
 
 function App() {
+  const [healthWarnings, setHealthWarnings] = useState([]);
+  // Handle logging progress for a challenge
+  const handleLogProgress = async (e) => {
+    e.preventDefault();
+    setLoading(true);
+    try {
+      // Add progress to Firestore (you may want to adjust the collection/fields as needed)
+      await addDoc(collection(db, 'progress'), {
+        user_id: user ? user.uid : '',
+        challenge_id: progressForm.challenge_id,
+        value: progressForm.value,
+        notes: progressForm.notes,
+        logged_at: new Date()
+      });
+      // Optionally, you can update userChallenges or show a success message
+      alert('Progress logged!');
+      setProgressForm({ challenge_id: '', value: '', notes: '' });
+    } catch (error) {
+      alert('Failed to log progress: ' + error.message);
+    } finally {
+      setLoading(false);
+    }
+  };
   // State management
   const [currentSlide, setCurrentSlide] = useState(0);
   const [user, setUser] = useState(null);
   const [authDialog, setAuthDialog] = useState(false);
   const [authMode, setAuthMode] = useState('login');
+  const [currentView, setCurrentView] = useState('landing');
   const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [dashboardData, setDashboardData] = useState(null);
   const [challenges, setChallenges] = useState([]);
   const [userChallenges, setUserChallenges] = useState([]);
-  const [dashboardData, setDashboardData] = useState(null);
-  const [healthWarnings, setHealthWarnings] = useState([]);
-  const [leaderboard, setLeaderboard] = useState([]);
-  const [loading, setLoading] = useState(false);
-  const [currentView, setCurrentView] = useState('landing');
 
-  // Form states
-  const [loginForm, setLoginForm] = useState({ email: '', password: '' });
-  const [registerForm, setRegisterForm] = useState({
-    email: '', password: '', full_name: '', age_group: '', fitness_level: ''
-  });
-  const [challengeForm, setChallengeForm] = useState({
-    name: '', description: '', goal_type: 'steps', target_value: '', 
-    duration_days: '', age_groups: [], difficulty_level: 'medium'
-  });
-  const [progressForm, setProgressForm] = useState({
-    challenge_id: '', value: '', notes: ''
-  });
+    // Form states
+    const [loginForm, setLoginForm] = useState({ email: '', password: '' });
+    const [registerForm, setRegisterForm] = useState({
+      email: '', password: '', full_name: '', age_group: '', fitness_level: ''
+    });
+    const [challengeForm, setChallengeForm] = useState({
+      name: '', description: '', goal_type: 'steps', target_value: '', 
+      duration_days: '', age_groups: [], difficulty_level: 'medium'
+    });
+    const [progressForm, setProgressForm] = useState({
+      challenge_id: '', value: '', notes: ''
+    });
 
-  const API_BASE = process.env.REACT_APP_BACKEND_URL || 'http://localhost:8001';
+    // Auth functions using Firebase
+    const handleRegister = async (e) => {
+      e.preventDefault();
+      setLoading(true);
+      try {
+        const userCredential = await createUserWithEmailAndPassword(
+          auth,
+          registerForm.email,
+          registerForm.password
+        );
+        // Save extra user info to Firestore
+        await addDoc(collection(db, 'users'), {
+          uid: userCredential.user.uid,
+          full_name: registerForm.full_name,
+          age_group: registerForm.age_group,
+          fitness_level: registerForm.fitness_level,
+          email: registerForm.email,
+          created_at: new Date()
+        });
+        setUser(userCredential.user);
+        setAuthDialog(false);
+        setCurrentView('dashboard');
+      } catch (error) {
+        alert('Registration failed: ' + error.message);
+      } finally {
+        setLoading(false);
+      }
+    };
 
-  // Carousel data
+    const handleLogin = async (e) => {
+      e.preventDefault();
+      setLoading(true);
+      try {
+        const userCredential = await signInWithEmailAndPassword(
+          auth,
+          loginForm.email,
+          loginForm.password
+        );
+        setUser(userCredential.user);
+        setAuthDialog(false);
+        setCurrentView('dashboard');
+      } catch (error) {
+        alert('Login failed: ' + error.message);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    const handleLogout = async () => {
+      await signOut(auth);
+      setUser(null);
+      setCurrentView('landing');
+    };
+
+    // Challenge CRUD using Firestore
+    const loadChallenges = async () => {
+      const querySnapshot = await getDocs(collection(db, 'challenges'));
+      const challengeList = [];
+      querySnapshot.forEach((doc) => {
+        challengeList.push({ id: doc.id, ...doc.data() });
+      });
+      setChallenges(challengeList);
+    };
+
+    const handleCreateChallenge = async (e) => {
+      e.preventDefault();
+      setLoading(true);
+      try {
+        await addDoc(collection(db, 'challenges'), {
+          ...challengeForm,
+          created_by: user ? user.uid : '',
+          created_at: new Date(),
+          participants: []
+        });
+        await loadChallenges();
+        alert('Challenge created!');
+      } catch (error) {
+        alert('Failed to create challenge: ' + error.message);
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    const handleJoinChallenge = async (challengeId) => {
+      try {
+        const challengeRef = doc(db, 'challenges', challengeId);
+        if (!user || !user.uid) throw new Error('User not logged in');
+        // Fetch the challenge document directly by ID
+        const challengeSnap = await challengeRef.get ? await challengeRef.get() : await import('firebase/firestore').then(m => m.getDoc(challengeRef));
+        const challengeDoc = challengeSnap.exists ? challengeSnap.data() : null;
+        const participants = Array.isArray(challengeDoc?.participants) ? challengeDoc.participants : [];
+        if (participants.indexOf(user.uid) !== -1) {
+          alert('You have already joined this challenge!');
+          return;
+        }
+        await updateDoc(challengeRef, {
+          participants: arrayUnion(user.uid)
+        });
+        await loadChallenges();
+        alert('Successfully joined challenge!');
+      } catch (error) {
+        alert('Failed to join challenge: ' + error.message);
+      }
+    };
+
+    useEffect(() => {
+      if (user) {
+        loadChallenges();
+      }
+    }, [user]);
+
+  // Carousel effects
+    useEffect(() => {
+      const timer = setInterval(() => {
+        setCurrentSlide((prev) => (prev + 1) % carouselSlides.length);
+      }, 5000);
+      return () => clearInterval(timer);
+    }, []);
+
+  // Load user data on mount if Firebase user exists
+  useEffect(() => {
+    if (auth.currentUser) {
+      setUser(auth.currentUser);
+      setCurrentView('dashboard');
+    }
+  }, []);
+
+  const nextSlide = () => setCurrentSlide((prev) => (prev + 1) % carouselSlides.length);
+  const prevSlide = () => setCurrentSlide((prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length);
+
+
+  // Carousel slides data
   const carouselSlides = [
     {
       title: "Kids' Fun Challenges",
@@ -82,182 +236,6 @@ function App() {
       activities: ["Chair Yoga", "Water Aerobics", "Balance Training", "Walking Groups"]
     }
   ];
-
-  // Utility functions
-  const getAuthToken = () => localStorage.getItem('auth_token');
-  
-  const makeApiCall = async (endpoint, options = {}) => {
-    const token = getAuthToken();
-    const headers = { 'Content-Type': 'application/json' };
-    
-    if (token) {
-      headers.Authorization = `Bearer ${token}`;
-    }
-    
-    const response = await fetch(`${API_BASE}/api/${endpoint}`, {
-      headers,
-      ...options
-    });
-    
-    if (!response.ok) {
-      const error = await response.json().catch(() => ({ detail: 'Request failed' }));
-      throw new Error(error.detail || 'Request failed');
-    }
-    
-    return await response.json();
-  };
-
-  // Auth functions
-  const handleLogin = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    
-    try {
-      const response = await makeApiCall('auth/login', {
-        method: 'POST',
-        body: JSON.stringify(loginForm)
-      });
-      
-      localStorage.setItem('auth_token', response.access_token);
-      await loadUserData();
-      setAuthDialog(false);
-      setCurrentView('dashboard');
-    } catch (error) {
-      alert('Login failed: ' + error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleRegister = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    
-    try {
-      const response = await makeApiCall('auth/register', {
-        method: 'POST',
-        body: JSON.stringify(registerForm)
-      });
-      
-      localStorage.setItem('auth_token', response.access_token);
-      await loadUserData();
-      setAuthDialog(false);
-      setCurrentView('dashboard');
-    } catch (error) {
-      alert('Registration failed: ' + error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleLogout = () => {
-    localStorage.removeItem('auth_token');
-    setUser(null);
-    setCurrentView('landing');
-  };
-
-  // Data loading functions
-  const loadUserData = async () => {
-    try {
-      const userData = await makeApiCall('auth/me');
-      setUser(userData);
-      
-      const dashboardData = await makeApiCall(`dashboard/${userData.user_id}`);
-      setDashboardData(dashboardData);
-      
-      const challengesData = await makeApiCall('challenges');
-      setChallenges(challengesData);
-      
-      const userChallengesData = await makeApiCall('challenges/my');
-      setUserChallenges(userChallengesData);
-      
-      const warningsData = await makeApiCall('warnings/check', { method: 'POST' });
-      setHealthWarnings(warningsData);
-    } catch (error) {
-      console.error('Failed to load user data:', error);
-    }
-  };
-
-  // Challenge functions
-  const handleJoinChallenge = async (challengeId) => {
-    try {
-      await makeApiCall(`challenges/${challengeId}/join`, { method: 'POST' });
-      await loadUserData(); // Refresh data
-      alert('Successfully joined challenge!');
-    } catch (error) {
-      alert('Failed to join challenge: ' + error.message);
-    }
-  };
-
-  const handleCreateChallenge = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    
-    try {
-      await makeApiCall('challenges', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...challengeForm,
-          target_value: parseInt(challengeForm.target_value),
-          duration_days: parseInt(challengeForm.duration_days)
-        })
-      });
-      
-      await loadUserData();
-      setChallengeForm({
-        name: '', description: '', goal_type: 'steps', target_value: '', 
-        duration_days: '', age_groups: [], difficulty_level: 'medium'
-      });
-      alert('Challenge created successfully!');
-    } catch (error) {
-      alert('Failed to create challenge: ' + error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleLogProgress = async (e) => {
-    e.preventDefault();
-    setLoading(true);
-    
-    try {
-      await makeApiCall('progress', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...progressForm,
-          value: parseFloat(progressForm.value)
-        })
-      });
-      
-      await loadUserData();
-      setProgressForm({ challenge_id: '', value: '', notes: '' });
-      alert('Progress logged successfully!');
-    } catch (error) {
-      alert('Failed to log progress: ' + error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Carousel effects
-  useEffect(() => {
-    const timer = setInterval(() => {
-      setCurrentSlide((prev) => (prev + 1) % carouselSlides.length);
-    }, 5000);
-    return () => clearInterval(timer);
-  }, []);
-
-  // Load user data on mount if token exists
-  useEffect(() => {
-    const token = getAuthToken();
-    if (token) {
-      loadUserData();
-      setCurrentView('dashboard');
-    }
-  }, []);
-
-  const nextSlide = () => setCurrentSlide((prev) => (prev + 1) % carouselSlides.length);
-  const prevSlide = () => setCurrentSlide((prev) => (prev - 1 + carouselSlides.length) % carouselSlides.length);
 
   // Render different views
   if (currentView === 'dashboard' && user) {
